@@ -76,6 +76,7 @@ import type {
   DocxReadParagraphsResult,
   DocxReadStoriesRequest,
   DocxReadStoriesResult,
+  DocxTextRange,
 } from './edits';
 import type { DocxListStoriesResult } from './stories';
 import type {
@@ -115,6 +116,13 @@ export interface ResidentProposalResponse {
   fontRequirements?: { layoutInput: string; requirementsJson: string };
 }
 
+type WorkerDocumentProjection = {
+  comments: Comment[];
+  /** `host` when `comments` is the host's list and wins over the worker's own comments. @internal */
+  commentsSource?: 'host';
+  host?: Document;
+};
+
 /** @internal */
 export type DocxDocumentRead =
   | { kind: 'collabStateVector' }
@@ -137,6 +145,7 @@ export type DocxDocumentRead =
   | { kind: 'toolbarMetadata' }
   | { kind: 'paragraphIdentities' }
   | { kind: 'resolveParagraphAnchors'; anchors: DocxParagraphAnchor[] }
+  | ({ kind: 'document' } & Partial<WorkerDocumentProjection>)
   | { kind: 'readParagraphs'; request: DocxReadParagraphsRequest }
   | { kind: 'readRevisions' }
   | { kind: 'readReview' }
@@ -159,6 +168,7 @@ export type DocxDocumentRead =
   | { kind: 'bookmarkTarget'; story: string; name: string }
   | { kind: 'anchorTargets'; targets: Exclude<AnchorGeometryTarget, { kind: 'proposal' }>[] }
   | { kind: 'reviewTarget'; target: DocxReviewTarget }
+  | { kind: 'textRangeTarget'; range: DocxTextRange }
   | { kind: 'pointPosition'; hit: PointPosition; expectVersion: string; nativePoint?: DocxSelectionPointIntent }
   | {
       kind: 'selectionUnit';
@@ -201,6 +211,7 @@ export interface DocxDocumentReadValues {
   toolbarMetadata: DocxToolbarMetadata;
   paragraphIdentities: DocxParagraphIdentitySnapshot;
   resolveParagraphAnchors: { results: DocxParagraphAnchorResult[] };
+  document: Document;
   readParagraphs: DocxReadParagraphsResult;
   readRevisions: YrsRevisionInfo[];
   readReview: {
@@ -226,6 +237,7 @@ export interface DocxDocumentReadValues {
   bookmarkTarget: { loc: YrsLoc; position: number } | null;
   anchorTargets: ProposalGeometryTarget[];
   reviewTarget: DocxReviewTargetRanges | null;
+  textRangeTarget: { start: YrsLoc; end: YrsLoc } | null;
   searchText: ResidentSearchResult;
   findParagraphs: DocxParagraphMatch[];
   stickyAnchors: Array<YrsStickyPosition | null>;
@@ -312,17 +324,13 @@ export type DocxEngineWorkerRequest =
   | { id: number; type: 'fontRequirements'; layoutInput: string }
   | { id: number; type: 'layoutJson'; layoutRevision: number }
   | { id: number; type: 'encodeState'; peerMetadata?: true }
-  | {
+  | ({
       id: number;
       type: 'save';
-      comments: Comment[];
-      /** `host` when `comments` is the host's list and wins over the worker's own comments. @internal */
-      commentsSource?: 'host';
-      host?: Document;
       stateVector?: Uint8Array;
       /** The editor peer's marked stories. @internal */
       stories?: readonly string[];
-    }
+    } & WorkerDocumentProjection)
   | { id: number; type: 'syncUpdate'; update: Uint8Array; stateVector: Uint8Array }
   | { id: number; type: 'revisionCount' }
   | { id: number; type: 'proposal'; operation: ResidentProposalOperation }

@@ -39,6 +39,7 @@ import {
   LAYOUT_POLL_MS,
   LAYOUT_REFUSALS,
 } from '../internals/workerOpenExport';
+import { workerOpenSave } from '../internals/workerOpenSave';
 import type { DocxHostSearch } from './useHostSearch';
 import {
   awaitWorkerOpenReplica,
@@ -62,13 +63,14 @@ import {
 
 import { isWorkerViewer } from '../internals/workerViewer';
 import { warnDeprecatedViewerMember } from '../internals/deprecatedViewerMembers';
+import { resolveAnchorTarget } from '../../../plugins/anchorGeometry';
 
 class ProposalAdmissionRefusal extends Error {
   constructor(readonly result: DocxProposalResult) { super('The editor is read-only'); }
 }
 
 export const DOCX_REF_ASYNC_TWINS = {
-  getDocument: ['readParagraphs', 'exportStructuredWithPages'],
+  getDocument: ['readDocument'],
   getPageContent: 'exportStructuredWithPages',
   getPositionAtPoint: 'readPositionAtPoint',
   highlightRange: 'readPositionAtPoint',
@@ -92,12 +94,14 @@ export const DOCX_REF_ASYNC_TWIN_EXEMPTIONS: ReadonlySet<string> = new Set([
 export const DOCX_REF_REPLICA_ACCESS = {
   commands: 'commands',
   getDocument: 'sync',
+  readDocument: 'await',
   getEditorRef: 'sync',
   flushPendingInput: 'await',
   save: 'independent',
   setZoom: 'independent',
   getZoom: 'independent',
   focus: 'sync',
+  blur: 'independent',
   getCurrentPage: 'independent',
   getTotalPages: 'independent',
   getMemoryStats: 'independent',
@@ -153,6 +157,7 @@ export const DOCX_REF_REPLICA_ACCESS = {
   findParagraphs: 'independent',
   scrollToParagraph: 'independent',
   scrollToComment: 'independent',
+  scrollToRange: 'independent',
   scrollToChange: 'independent',
   insertComment: 'independent',
   insertCommentReply: 'independent',
@@ -814,10 +819,25 @@ export function useDocxEditorRefApi({
       }
       return owned;
     };
+    const getDocument = () =>
+      opening() ? null : (pagedEditorRef.current?.getDocument() ?? documentFromYrs() ?? document);
     const direct: DocxEditorRef = {
       commands,
-      getDocument: () =>
-        opening() ? null : (pagedEditorRef.current?.getDocument() ?? documentFromYrs() ?? document),
+      getDocument,
+      readDocument: async () => {
+        if (held() && readWorkerDocument) {
+          const { session } = await flushedSession(pagedEditorRef, experimentalWorkerOpen);
+          const projection = workerOpenSave(session)?.documentProjection?.(commentsRef?.current ?? comments);
+          const { version, value } = await readWorkerDocument({ kind: 'document', ...projection });
+          if (pagedEditorRef.current?.getYrsSession() !== session) throw new Error('The document changed while reading it');
+          return { version, document: value };
+        }
+        const { session } = await mainSession();
+        if (pagedEditorRef.current?.getYrsSession() !== session) throw new Error('The document changed while reading it');
+        const projected = getDocument();
+        if (!projected) throw new Error('The document is unavailable');
+        return { version: session.version(), document: projected };
+      },
       getEditorRef: () => pagedEditorRef.current,
       flushPendingInput: async () => {
         await flushedSession(pagedEditorRef, experimentalWorkerOpen);
@@ -826,6 +846,7 @@ export function useDocxEditorRefApi({
       setZoom,
       getZoom: () => zoom,
       focus: () => pagedEditorRef.current?.focus(),
+      blur: () => pagedEditorRef.current?.blur(),
       getCurrentPage: () => readCurrentPage?.() ?? scrollPageInfo.currentPage,
       // A preview's layouts are partial, so the count is the full document's even
       // before its pages replace the preview's, as `whenLayoutComplete` reports it.
@@ -1019,6 +1040,33 @@ export function useDocxEditorRefApi({
         if (viewer()) return (await pagedEditorRef.current?.navigateViewer({ kind: 'commentTarget', commentId: String(commentId) })) ?? false;
         await flush();
         return api.scrollToCommentId(commentId);
+      },
+      scrollToRange: async (range) => {
+        try {
+          if (viewer()) return (await pagedEditorRef.current?.navigateViewer({ kind: 'range', range })) ?? false;
+          const flushed = await flushEditorInput(pagedEditorRef, experimentalWorkerOpen);
+          if (!flushed.ok) return false;
+          const { editor, session } = flushed;
+          const version = session.version();
+          const resolved = resolveAnchorTarget(session, { kind: 'range', version, range }, version);
+          if (!resolved.ok) return false;
+          const start = resolved.ranges[0]!.start;
+          const end = resolved.ranges.at(-1)!.end;
+          const displayPosition = (loc: YrsLoc) => {
+            const position = editor.yrsLocToDisplayPosition(loc);
+            if (position === null) return null;
+            const mapped = editor.displayPositionToYrsLoc(position);
+            return mapped?.story === loc.story && mapped.paraId === loc.paraId && mapped.offset === loc.offset
+              ? position : null;
+          };
+          const from = displayPosition(start);
+          const to = displayPosition(end);
+          if (from === null || to === null || from > to) return false;
+          editor.highlightRange(from, to);
+          return true;
+        } catch {
+          return false;
+        }
       },
       scrollToChange: async (revisionId) => {
         if (viewer()) return (await pagedEditorRef.current?.navigateViewer({ kind: 'revisionTarget', revisionId: String(revisionId) })) ?? false;
@@ -1281,6 +1329,7 @@ export function useDocxEditorRefApi({
       listContentControls: direct.listContentControls,
       findContentControls: direct.findContentControls,
       exportStructuredWithPages: direct.exportStructuredWithPages,
+      readDocument: direct.readDocument,
       readReview: direct.readReview,
       proposeChange: (options) => {
         if (!hostProposalsAllowed()) return false;

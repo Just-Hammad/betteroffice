@@ -1,5 +1,6 @@
 import type { EmbeddedFontFace } from '@betteroffice/docx/utils';
-import type { FontLoading, FontPack, FontProvider, FontEnvironment, FontWorkerOptions } from '@betteroffice/fonts/options';
+import { decodeFontFace } from '@betteroffice/docx/yrs';
+import { FontOptionsError, type FontLoading, type FontPack, type FontProvider, type FontEnvironment, type FontWorkerOptions } from '@betteroffice/fonts/options';
 import { isImplicitFontCdnError, reportImplicitCdnFailure } from '../../../../../../shared/fontCdnDiagnostics';
 import { baseLatinLoader } from './baseLatinProvider';
 
@@ -8,6 +9,7 @@ export type PreparedSource = Extract<FontEnvironment['source'], { kind: 'bundled
 type BundledFace = (typeof import('@betteroffice/fonts'))['BUNDLED_FONTS'][number];
 type Loader = ReturnType<FontProvider['resolveLastResort']>;
 type AppFaces = FontWorkerOptions['faces'];
+const missingFontPackKey = Symbol.for('betteroffice.fonts.on-missing-pack');
 
 function inPacks(face: BundledFace, packs: readonly FontPack[]): boolean {
   const { script } = face;
@@ -27,6 +29,20 @@ function loadError(label: string, error: unknown): Error {
   return new Error(`Could not load ${label}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 }
 
+const WOFF2_SIGNATURE = [0x77, 0x4f, 0x46, 0x32];
+const MAX_FACE_BYTES = 64 * 1024 * 1024;
+
+async function sfntAppFace(family: string, data: ArrayBuffer): Promise<ArrayBuffer> {
+  const bytes = new Uint8Array(data);
+  if (bytes.byteLength > MAX_FACE_BYTES || !WOFF2_SIGNATURE.every((byte, index) => bytes[index] === byte)) return data;
+  try {
+    return (await decodeFontFace(bytes, { codec: 'woff2' })).font;
+  } catch (error) {
+    throw new FontOptionsError('InvalidFontOptions',
+      `fonts: "${family}" could not be decoded as WOFF2: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 async function preloadAppFaces(faces: AppFaces): Promise<EmbeddedFontFace[]> {
   const bytesBySource = new Map<string, ArrayBuffer>();
   const loaded: EmbeddedFontFace[] = [];
@@ -40,11 +56,14 @@ async function preloadAppFaces(faces: AppFaces): Promise<EmbeddedFontFace[]> {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           bytes = await response.arrayBuffer();
           if (bytes.byteLength === 0) throw new Error('Empty font response');
-          bytesBySource.set(src, bytes);
         } catch (error) {
           throw loadError(`font "${family}"`, error);
         }
+        bytes = await sfntAppFace(family, bytes);
+        bytesBySource.set(src, bytes);
       }
+    } else {
+      bytes = await sfntAppFace(family, bytes!);
     }
     loaded.push({ family, weight: bold ? 'bold' : 'normal', style, data: bytes!, subsetted: false });
   }
@@ -53,18 +72,24 @@ async function preloadAppFaces(faces: AppFaces): Promise<EmbeddedFontFace[]> {
 
 async function bundledProvider(
   { baseUrl, packs }: Extract<PreparedSource, { kind: 'bundled' }>, preload: boolean, faces: AppFaces,
+  reportError?: (error: Error) => void,
 ): Promise<FontProvider> {
   const manager = await import('@betteroffice/fonts');
-  const options = { baseUrl };
-  const runtime = { retain: preload, strict: true };
-  const provider = manager.createFontProvider(options, runtime);
+  const runtime = { retain: preload, strict: true as const };
+  if (baseUrl !== undefined && !preload && reportError) {
+    const global = globalThis as { [missingFontPackKey]?: WeakMap<object, (error: Error) => void> };
+    (global[missingFontPackKey] ??= new WeakMap()).set(runtime, reportError);
+  }
+  const provider = manager.createFontProvider({ fontSource: { bundled: { baseUrl } } }, runtime);
   const unavailable = new Set<string>();
   if (preload) {
     for (const face of manager.BUNDLED_FONTS) {
       if (!inPacks(face, packs)) continue;
       try {
-        await manager.loadBundledFontBytes(face, options, runtime);
+        await provider.resolveFamily(face.family === 'Selawik' ? face.metricCompatWith! : face.family,
+          face.weight === 700, face.style === 'italic')!();
       } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'MissingFontPack') throw error;
         if (isImplicitFontCdnError(error)) {
           reportImplicitCdnFailure(error);
           if (error.diagnostic.pack === 'latin') throw loadError(`bundled font "${face.family}"`, error);
@@ -139,9 +164,10 @@ function withoutSlices(provider: FontProvider, appFaces: EmbeddedFontFace[]): Fo
 
 export async function prepareFontSource(
   source: PreparedSource, loading: FontLoading, faces: AppFaces,
+  reportError?: (error: Error) => void,
 ): Promise<{ provider: FontProvider; appFaces: EmbeddedFontFace[] }> {
   const preload = loading === 'preload';
   const appFaces = preload ? await preloadAppFaces(faces) : [];
-  const provider = source.kind === 'bundled' ? await bundledProvider(source, preload, faces) : source.provider;
+  const provider = source.kind === 'bundled' ? await bundledProvider(source, preload, faces, reportError) : source.provider;
   return { provider: preload ? withoutSlices(provider, appFaces) : provider, appFaces };
 }

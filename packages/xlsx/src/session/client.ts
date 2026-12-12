@@ -49,8 +49,9 @@ import type {
 import { createWorkbookEditSession, type WorkbookEditSession } from './editSession';
 import { runAfterEditsUntilPosted } from './postedReads';
 import { type AsyncReplicaAdapter } from '../collaboration/asyncReplica';
-import { localNowSerial } from './calculationClock';
+import { sampleCalculationContext } from './calculationClock';
 import { createWorkbookSessionRecovery, workbookSessionRecovery } from './clientRecovery';
+import { isWorkbookCalculationContextCommand } from '../../../../shared/office-session/workbookCalculationContext';
 import { workbookCollaborationClientLoader } from './collaborationLoader';
 import type { FontDecoder } from '../../../../shared/office-session/fontDecoder';
 import { recordXlsxPaintFont, xlsxSessionPaint, type XlsxSessionPaint } from '../../../../shared/office-session/xlsxSessionPaint';
@@ -165,7 +166,7 @@ function prepareOpen(bytes: Uint8Array | ArrayBuffer, options: OpenWorkbookSessi
   const document = copyBytes(bytes).buffer;
   const transfer: Transferable[] = [document];
   const calculation = options.calculation ?? (options.includeEditState && !options.retainPeerHydration && !options.collaborative
-    ? { nowSerial: localNowSerial(Date.now()), randSeed: globalThis.crypto.getRandomValues(new Uint32Array(1))[0] >>> 0 }
+    ? sampleCalculationContext()
     : undefined);
   const fontCdn = getFontCdnConfiguration();
   const input: WorkbookSessionOpenOptions & { retainPeerHydration?: boolean } = {
@@ -468,8 +469,8 @@ export async function createWorkbookSession(
     } });
   }
   const {
-    version, listDefinedNames, readCells, findText, validateEdits, applyEdits, frame, sheetView, cellGeometry, selectionData,
-    cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, saveWithWarnings,
+    version, listDefinedNames, readConditionalFormats, readSheetLayout, readCells, findText, validateEdits, applyEdits, frame,
+    sheetView, cellGeometry, selectionData, cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, saveWithWarnings,
     renderPng, renderPngFonts, exportStructured, exportMarkdown, printDisplayList,
     collaborationStateVector, collaborationStateAsUpdate,
   } = calls;
@@ -562,6 +563,9 @@ export async function createWorkbookSession(
     if (peerSource || workbookSessionInternals.get(session)?.editPeerAttached) {
       throw new Error('Workbook commands require a session without an edit peer');
     }
+    if (recovery && isWorkbookCalculationContextCommand(input.kind)) {
+      input = { ...input, payload: recovery.stampCalculationClear(input.payload) } as WorkbookCommand;
+    }
     return edits.command(input);
   }
   const session: WorkbookSession = {
@@ -593,8 +597,8 @@ export async function createWorkbookSession(
     },
     call: {
       decodeFontFace: (bytes, options) => calls.decodeFontFace(bytes as ArrayBuffer, options),
-      version, listDefinedNames, readCells, findText, validateEdits, applyEdits, sheetView, cellGeometry, selectionData, cellInputs,
-      translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, command, exportStructured, exportMarkdown,
+      version, listDefinedNames, readConditionalFormats, readSheetLayout, readCells, findText, validateEdits, applyEdits, sheetView,
+      cellGeometry, selectionData, cellInputs, translateFormulas, captureFormat, sheets, calculationStatus, mediaBytes, command, exportStructured, exportMarkdown,
       save: async () => {
         const { bytes, warnings } = await saveWithWarnings();
         warnSaveWarnings(warnings);
@@ -759,6 +763,7 @@ export async function createWorkbookSession(
       return (await client.call.cellInputs(sheet, `${column}${row + 1}`)).cells[0]?.[0]?.input ?? '';
     } : undefined,
     preview: source ? async (viewport, sheet, ops) => decodeFrame(await client.call.preview(viewport, sheet, ops)) : undefined,
+    readProposals: () => edits.runAfterEdits(() => client.call.readProposals()),
     get initialCalculation() { return source?.initialCalculation; },
   });
   if (peerSource) peerSources.set(session, peerSource);

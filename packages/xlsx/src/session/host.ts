@@ -12,7 +12,7 @@ import type { XlsxExportOptions, XlsxExportResult, XlsxStructuredContent } from 
 import { wasmAssetUrl } from '../wasm/asset';
 import {
   decodeFontFace, engineAllocationFailure, initWasm, isPngExportAvailable, openWorkbook, openWorkbookPeer, StaleProposalError, workbookDisplayListJson, workbookPeerHydration,
-  workbookPeerSnapshot,
+  workbookPeerSnapshot, workbookRecoveryCheckpoint,
   openWorkbookRecoveryCheckpoint, adoptWorkbookPeerVersion, translateFormulasOn,
   type SheetInfo, type WorkbookCalculationContext, type WorkbookHandle,
   type Viewport, type WasmInitOptions,
@@ -309,6 +309,30 @@ export function createWorkbookSessionHost(
           sequence, sheet, viewport, mergedRanges: speculative.visibleMergedRanges(sheet, viewport) }, [buffer]);
       } finally { speculative.dispose(); }
     },
+    async readProposals() {
+      const opened = workbook();
+      const version = opened.version();
+      const pending = opened.listProposals();
+      if (pending.length === 0) return { ok: true as const, version, proposals: [] };
+      const checkpoint = workbookRecoveryCheckpoint(opened, 0);
+      const proposals: (typeof pending[number] & { stale: boolean })[] = [];
+      for (const proposal of pending) {
+        if (proposals.length > 0) {
+          host.progress();
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          if (disposed) throw new Error('Workbook session is disposed');
+        }
+        const draft = openWorkbookRecoveryCheckpoint(checkpoint, 0);
+        try {
+          draft.acceptProposal(proposal.id);
+          proposals.push({ ...proposal, stale: false });
+        } catch (error) {
+          if (!(error instanceof StaleProposalError)) throw error;
+          proposals.push({ ...proposal, stale: true });
+        } finally { draft.dispose(); }
+      }
+      return { ok: true as const, version, proposals };
+    },
     attachPeer(_, peerVersion, peerSequence) {
       peerAttached = false;
       if (peerVersion !== workbook().version() || peerSequence !== sequence) {
@@ -550,6 +574,24 @@ export function createWorkbookSessionHost(
       return workbook().encodeStateAsUpdate(remoteStateVector);
     },
     listDefinedNames: (_, request) => workbook().listDefinedNames(request),
+    readConditionalFormats(_, { sheetId }) {
+      const opened = workbook();
+      const sheetIds = commands && (commands.throughSeq || commands.sheetRevision)
+        ? commands.sheetIds : opened.sheetInfo().sheetIds;
+      const sheet = sheetIds.indexOf(sheetId);
+      const version = opened.version();
+      if (sheet < 0) return { ok: false, version, rules: [] };
+      return { ok: true, version, rules: opened.conditionalFormats(sheet) };
+    },
+    readSheetLayout(_, { sheetId, columns, rows }) {
+      const opened = workbook();
+      const sheetIds = commands && (commands.throughSeq || commands.sheetRevision)
+        ? commands.sheetIds : opened.sheetInfo().sheetIds;
+      const sheet = sheetIds.indexOf(sheetId);
+      const version = opened.version();
+      const layout = sheet < 0 ? undefined : opened.sheetLayout?.(sheet, { columns, rows });
+      return layout ? { ...layout, version } : { ok: false, version, columns: [], rows: [] };
+    },
     readCells: (_, request) => orderedRequest(request, (resolved) => workbook().readCells(resolved)),
     findText: (_, request) => orderedRequest(request, (resolved) => workbook().findText(resolved)),
     validateEdits(_, request) {

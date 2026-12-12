@@ -192,10 +192,24 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   const linkGesture = useRef(0);
   // Until the document input exists, the scroll container takes focus so keys reach the editor's typing-paused notice.
   const focus = useCallback(() => (host.current?.querySelector<HTMLTextAreaElement>('.paged-editor__input') ?? scroller.current)?.focus({ preventScroll: true }), []);
+  const blur = useCallback(() => {
+    const input = documentInput.current;
+    const scrollContainer = scroller.current;
+    const focused = (element: HTMLElement | null) => {
+      const root = element?.getRootNode();
+      return !!root && 'activeElement' in root && root.activeElement === element;
+    };
+    if (focused(input)) input!.blur();
+    else if (focused(scrollContainer)) scrollContainer!.blur();
+  }, []);
+  const documentProjection = useCallback(() => ({
+    comments: [...(props.comments ?? sourceComments.current)],
+    commentsSource: props.comments ? 'host' as const : undefined,
+  }), [props.comments]);
   const read = useCallback<ResidentEngineWorkerClient['documentRead']>((request) => {
     if (!worker.current) return Promise.reject(new Error('The document worker is not ready'));
-    return worker.current.documentRead(request);
-  }, []);
+    return worker.current.documentRead(request.kind === 'document' ? { ...request, ...documentProjection() } : request);
+  }, [documentProjection]);
   const mirrorReadBlocked = useCallback(() => !worker.current || worker.current.frameRequestPending(false), []);
   const readPageTexts = useCallback<import('./UnbuiltPageMirrors').ReadPageTexts>((pages, stamp) => {
     if (mirrorReadBlocked()) return Promise.resolve(null);
@@ -207,13 +221,9 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
   }, []);
   const save = useCallback(async (onSaveReport: (info: DocxEditorSaveInfo | undefined) => void) => {
     if (!worker.current) throw new Error('The document worker is not ready');
-    const request = {
-      comments: [...(props.comments ?? sourceComments.current)],
-      commentsSource: props.comments ? 'host' as const : undefined,
-      onSaveReport,
-    };
+    const request = { ...documentProjection(), onSaveReport };
     return (await worker.current.save(request)).bytes;
-  }, [props.comments]);
+  }, [documentProjection]);
   const printCaptures = useRef(new Set<ReturnType<typeof createWorkerPrintCapture>>());
   const print = useCallback(async (preview = false) => {
     const popup = openPrintWindow('Print', '');
@@ -252,7 +262,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     covers?: (requirements: ResidentFontRequirement[]) => boolean }>());
   const [commentsOpen, setCommentsOpen] = useControllableBoolean(props.commentsSidebarOpen, props.onCommentsSidebarOpenChange);
   const [expandedSidebarItem, setExpandedSidebarItem] = useState<string | null>(null);
-  const controllerOptions = { ...recoverableProps, zoom, focus, read, readAt, save, loadBuffer, loadDocument, print, onZoom: setZoom, isDark,
+  const controllerOptions = { ...recoverableProps, zoom, focus, blur, read, readAt, save, loadBuffer, loadDocument, print, onZoom: setZoom, isDark,
     comments: () => sourceComments.current, hostComments: props.comments,
     commentsSidebar: { open: commentsOpen, control: props.commentsSidebarOpen === undefined ? 'internal' as const : props.onCommentsSidebarOpenChange ? 'host' as const : 'fixed' as const,
       toggle: () => { setCommentsOpen(open => !open); setExpandedSidebarItem(null); } },
@@ -373,7 +383,7 @@ export const PeerlessDocxEditor = forwardRef<DocxEditorRef, DocxEditorProps>(fun
     return fileIO.perform(id);
   }, readPositionAtPoint: async (x, y) => { await pluginGeometry.update(); return pluginGeometry.geometry()?.readPositionAtPoint(x, y) ?? null; },
     currentPage: navigation.readCurrentPage, scrollToPage: navigation.scrollToPage, scrollToParagraph: navigation.scrollToParagraph,
-    scrollToReviewTarget: navigation.scrollToReviewTarget }));
+    scrollToReviewTarget: navigation.scrollToReviewTarget, scrollToRange: navigation.scrollToRange }));
   const pluginFrames = !!(props.plugins?.length || props.pluginSidebarItems?.length || props.onRenderedDomContextReady || props.showHostProposalsInSidebar);
   const getShellState = pluginFrames ? controller.getSnapshot : controller.getShellSnapshot;
   const shellState = useSyncExternalStore(pluginFrames ? controller.subscribe : controller.subscribeShell, getShellState, getShellState);

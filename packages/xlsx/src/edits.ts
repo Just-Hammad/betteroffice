@@ -122,6 +122,7 @@ export type XlsxEditOperation =
   | { op: 'patchStyle'; target: XlsxRangeTarget; patch: RangeStylePatch }
   | { op: 'applyFormat'; target: XlsxRangeTarget; source: XlsxRangeTarget }
   | { op: 'fillRange'; source: XlsxRangeTarget; target: XlsxRangeTarget }
+  | { op: 'moveRange'; source: XlsxRangeTarget; target: XlsxRangeTarget }
   | { op: 'setColumnWidth'; target: XlsxRangeTarget; width: number | null }
   | { op: 'setRowHeight'; target: XlsxRangeTarget; height: number | null }
   | { op: 'setColumnsHidden'; target: XlsxRangeTarget; hidden: boolean }
@@ -308,6 +309,8 @@ export interface XlsxSheetHeaderFooter {
 export interface XlsxSheetEntry {
   /** Null means known absent or empty; omitted means source facts are unknown. */
   headerFooter?: XlsxSheetHeaderFooter | null;
+  frozen?: { rows: number; columns: number };
+  autoFilter?: string | null;
   visibility?: XlsxSheetVisibility;
   /** The source part's sheet type; `worksheet` for sheets without a source. */
   kind?: 'worksheet' | 'chartsheet' | 'dialogsheet' | 'macrosheet' | 'other';

@@ -34,6 +34,7 @@ import type {
   DocxProposalWithdrawRequest,
   DocxReadParagraphsRequest,
   DocxReadParagraphsResult,
+  DocxTextRange,
   DocxValidationResult,
   YrsLoc,
   YrsSession,
@@ -605,8 +606,11 @@ export interface DocxEditorRef {
    * @experimental
    */
   readonly commands: DocxCommandStore;
-  /** @deprecated Use {@link readParagraphs} or {@link exportStructuredWithPages}. Throws DocxAsyncOnlyError in worker viewers. */
+  /** @deprecated Use {@link readDocument}. Throws DocxAsyncOnlyError in worker viewers. */
   getDocument: () => Document | null;
+  /** Reads the whole document model as it stands at `version`, the edit version the read reflects.
+   * Replaces `getDocument` on the worker route. */
+  readDocument(): Promise<{ version: string; document: Document }>;
   /** @deprecated The paged editor is internal; use the editor ref's members. Returns null in viewer sessions. */
   getEditorRef: () => PagedEditorRef | null;
   /** Commits accepted input and selection; waits for active IME composition. */
@@ -701,6 +705,8 @@ export interface DocxEditorRef {
   getZoom: () => number;
   /** Focus the editor */
   focus: () => void;
+  /** Removes keyboard focus when the editor is focused, committing any text being composed on the default worker route. */
+  blur(): void;
   /** Get current page number */
   getCurrentPage: () => number;
   /**
@@ -735,6 +741,11 @@ export interface DocxEditorRef {
    * @deprecated Use {@link scrollToParagraph} with a paragraph ID.
    */
   scrollToPosition: (displayPosition: number) => void;
+  /**
+   * Selects the text range in its view and scrolls it into view.
+   * Resolves false if the range cannot resolve in the current document (missing paragraph or offset past the view's length) or the editor is gone.
+   */
+  scrollToRange(range: DocxTextRange): Promise<boolean>;
   /** @deprecated Use {@link scrollToComment}. Worker viewers start the async navigation and return true. */
   scrollToCommentId: (commentId: number) => boolean;
   /** @deprecated Use {@link scrollToChange}. Worker viewers start the async navigation and return true. */

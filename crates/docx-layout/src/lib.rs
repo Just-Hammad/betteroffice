@@ -71,6 +71,7 @@ mod extent_key;
 mod fmath;
 pub mod hooks;
 mod line_fit;
+mod mark_style;
 pub mod page_flow;
 pub mod page_text;
 pub mod paragraph_spacing;
@@ -85,6 +86,9 @@ mod transcode;
 pub mod types;
 mod utf16_index;
 mod whole_number;
+
+#[cfg(feature = "pdf")]
+pub mod pdf;
 
 pub mod break_policy;
 pub mod cell_layout;

@@ -304,18 +304,18 @@ test('every public ref API is classified for replica access', async () => {
   const { api } = await pendingReplica();
   expect(Object.keys(api).sort()).toEqual(Object.keys(DOCX_REF_REPLICA_ACCESS).sort());
   expect(Object.keys(DOCX_REF_REPLICA_ACCESS).sort()).toEqual([
-    'addComment', 'applyEdits', 'applyFormatting', 'clearSearch', 'commands', 'exportStructuredWithPages',
+    'addComment', 'applyEdits', 'applyFormatting', 'blur', 'clearSearch', 'commands', 'exportStructuredWithPages',
     'findContentControls', 'findInDocument', 'findText', 'flushPendingInput', 'focus',
     'getComments', 'getCurrentPage', 'getDocument', 'getEditorRef', 'getMemoryStats', 'getPageContent', 'getParagraphIdentities',
     'getPositionAtPoint', 'getProposals', 'getSearchState', 'getSelectionInfo', 'getTotalPages', 'getZoom',
     'highlightRange', 'insertBreak', 'listContentControls', 'loadDocument', 'loadDocumentBuffer',
     'onContentChange', 'onSearchChange', 'onSelectionChange', 'openPrintPreview', 'print', 'proposeChange',
-    'proposeChanges', 'readParagraphs', 'readPositionAtPoint', 'readReview', 'readRevisions', 'replyToComment', 'resolveComment', 'resolveParagraphAnchors', 'save',
+    'proposeChanges', 'readDocument', 'readParagraphs', 'readPositionAtPoint', 'readReview', 'readRevisions', 'replyToComment', 'resolveComment', 'resolveParagraphAnchors', 'save',
     'search', 'searchGoTo', 'searchNext', 'searchPrevious',
     'scrollToChangeId', 'scrollToCommentId', 'scrollToPage', 'scrollToParaId', 'scrollToPosition',
     'setParagraphStyle', 'setProposalStates', 'setZoom', 'validateEdits', 'whenLayoutComplete',
     'withdrawProposals', 'readSelectionInfo', 'findParagraphs', 'scrollToParagraph', 'scrollToComment',
-    'scrollToChange', 'insertComment', 'insertCommentReply', 'onDocumentChange',
+    'scrollToChange', 'scrollToRange', 'insertComment', 'insertCommentReply', 'onDocumentChange',
   ].sort());
 });
 
@@ -348,6 +348,18 @@ async function openReviewEditor(source: Uint8Array) {
   const { document } = session.openDocx(source, true);
   return { session, ...apiFor(session, document, 'editing') };
 }
+
+test('readDocument projects pending in-thread input at its committed version', async () => {
+  const { session, api, pagedEditorRef } = await openReviewEditor(reviewDocumentBytes());
+  const initialVersion = session.version();
+  const paraId = session.paragraphs('body')[0]!.paraId;
+  const flush = mock(async () => { session.insertText({ story: 'body', paraId, offset: 0 }, '?'); });
+  pagedEditorRef.current!.flushPendingInput = flush;
+  const result = await api.readDocument();
+  expect(flush).toHaveBeenCalledTimes(1);
+  expect(result.version).not.toBe(initialVersion);
+  expect(result).toEqual({ version: session.version(), document: api.getDocument()! });
+});
 
 test('readReview uses the in-thread save comments and resolves ranges after flushing', async () => {
   const { session, api, pagedEditorRef } = await openReviewEditor(reviewDocumentBytes());
@@ -499,6 +511,7 @@ test('async reads, exports and write refusals wait for the main replica while sa
     api.flushPendingInput(),
     api.exportStructuredWithPages({ revisionView: 'markup', expectLayoutVersion: 'before-ready' }),
     api.whenLayoutComplete(),
+    api.readDocument(),
   ]);
   const completed = { value: false };
   void pending.then(() => { completed.value = true; });
@@ -525,6 +538,7 @@ test('async reads, exports and write refusals wait for the main replica while sa
   expect(new TextDecoder().decode(values[10]!)).toBe('');
   expect(values[12]).toMatchObject({ ok: false, version: session.version(), failure: { code: 'layout-unavailable' } });
   expect(values[13]).toBe(0);
+  expect(values[14]).toEqual({ version: session.version(), document: api.getDocument()! });
 });
 
 test.each(['viewing', 'editing'] as const)('ref save in %s mode leaves the held viewer document or deferred editor replica unloaded', async (mode) => {
